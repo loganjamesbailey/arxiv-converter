@@ -10,7 +10,7 @@ import sys
 import os
 import argparse
 import shutil
-from subprocess import call
+from subprocess import DEVNULL, call
 
 from . import files
 
@@ -77,13 +77,13 @@ def run():
 
     # Move .sty files:
     for f in src_files["sty"]:
-        shutil.copyfile(os.path.join(args.src_dir, f),
-                        os.path.join(args.dest_dir, f))
+        shutil.copyfile(files.inside(args.src_dir, f),
+                        files.inside(args.dest_dir, f))
 
     # Move the figures:
     for fig_from, fig_to in zip(src_files["figs"], dest_fig_files):
-        shutil.copyfile(args.src_dir + "/" + fig_from,
-                        args.dest_dir + "/" + fig_to)
+        shutil.copyfile(files.inside(args.src_dir, fig_from),
+                        files.inside(args.dest_dir, fig_to))
 
     # Convert eps'es to pdfs:
     dest_fig_files = files.epss_to_pdfs(args.dest_dir, dest_fig_files)
@@ -91,37 +91,59 @@ def run():
     # Move the bib:
     n_bibs = len(src_files["bib"])
     if n_bibs == 1:
-        bib_dest = args.dest_dir + "/" + src_files["bib"][0]
-        if not os.path.isdir(os.path.dirname(bib_dest)): 
+        bib_dest = files.inside(args.dest_dir, src_files["bib"][0])
+        if not os.path.isdir(os.path.dirname(bib_dest)):
             os.makedirs(os.path.dirname(bib_dest))
-        shutil.copyfile(args.src_dir + "/" + src_files["bib"][0], bib_dest)
+        shutil.copyfile(files.inside(args.src_dir, src_files["bib"][0]), bib_dest)
     elif n_bibs > 1:
-        RuntimeError("More than 1 bib found?")
+        raise RuntimeError("More than 1 bib found?")
 
-    # Compile to get the bbl:
-    assert call(["pdflatex", main_file_with_href], cwd=args.dest_dir) == 0, \
-        "Failed to compile .tex"
-    assert call(["bibtex", main_file_with_href[:-4]], cwd=args.dest_dir) == 0, \
-        "Failed to generate .bbl"
-
-    # Insert the bbl:
-    tex_lines = files.insert_bbl(
-        tex_lines, args.dest_dir + "/" + main_file_with_href[:-4] + ".bbl")
+    # Compile to get the bbl. Shell escape is disabled so a hostile TeX file
+    # cannot run programs through pdflatex. Asserts are not used: python -O
+    # would strip them and ignore a failed compile.
+    if call(
+        [
+            "pdflatex",
+            "-no-shell-escape",
+            "-interaction=nonstopmode",
+            "-halt-on-error",
+            main_file_with_href,
+        ],
+        cwd=args.dest_dir,
+        stdin=DEVNULL,
+    ) != 0:
+        raise RuntimeError("Failed to compile .tex")
+    if n_bibs == 1:
+        if call(
+            ["bibtex", main_file_with_href[:-4]],
+            cwd=args.dest_dir,
+            stdin=DEVNULL,
+        ) != 0:
+            raise RuntimeError("Failed to generate .bbl")
+        tex_lines = files.insert_bbl(
+            tex_lines, args.dest_dir + "/" + main_file_with_href[:-4] + ".bbl")
 
     # Write the tex file w/o hyperref and w/ bbl inserted.
     files.write_lines_to(tex_lines, dest_file)
 
-    # Remove unneeded files (i.e. from compilation...)
+    # Remove build products. Keep the flattened TeX, figures, and local .sty
+    # files (the style files are still referenced by the flattened source).
     print("Clean up destination directory")
-    cleanup_files = [args.dest_dir + "/" + f for f in os.listdir(args.dest_dir)
-         if not f == main_file and not f in dest_fig_files]
-    [(lambda x: os.remove(x))(x) for x in cleanup_files]
+    keep = {main_file}
+    keep.update(dest_fig_files)
+    keep.update(os.path.basename(f) for f in src_files["sty"])
+    for name in os.listdir(args.dest_dir):
+        if name in keep:
+            continue
+        path = os.path.join(args.dest_dir, name)
+        if os.path.isfile(path) or os.path.islink(path):
+            os.remove(path)
 
     # Ensure 10MB size requirement:
     doc_size_mb = sum(os.path.getsize(args.dest_dir + "/" + f)
                       for f in os.listdir(args.dest_dir)
                       if os.path.isfile(args.dest_dir + "/" + f)) / 1e6
-    assert doc_size_mb <= 10, "Document is too large ({}MB)".format(
-        doc_size_mb)
+    if doc_size_mb > 10:
+        raise RuntimeError("Document is too large ({}MB)".format(doc_size_mb))
 
     # Test compiling the document...

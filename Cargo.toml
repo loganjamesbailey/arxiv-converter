@@ -1,0 +1,17 @@
+[package]
+name = "arxiv-converter"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Package a multi-file LaTeX project into an arXiv-ready directory"
+readme = "README.md"
+authors = ["Steven Atkinson"]
+
+[[bin]]
+name = "arxiv-converter"
+path = "src/main.rs"
+
+[lib]
+name = "arxiv_converter"
+path = "src/lib.rs"

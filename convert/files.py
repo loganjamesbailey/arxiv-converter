@@ -27,6 +27,43 @@ _sty_re = re.compile("\\\\usepackage" +
                           "(\.sty)?\}")
 
 
+def inside(root, relative):
+    """Return ``relative`` joined to ``root``, or raise if it escapes ``root``.
+
+    Absolute paths, ``..`` components, and symlinks that resolve outside the
+    project are rejected. Missing files are allowed so callers can report a
+    normal file-not-found error.
+    """
+    if relative is None or "\0" in str(relative):
+        raise ValueError("Refusing path outside project: %s" % relative)
+    relative = str(relative).replace("\\", "/")
+    if os.path.isabs(relative):
+        raise ValueError("Refusing path outside project: %s" % relative)
+    parts = []
+    for part in relative.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            raise ValueError("Refusing path outside project: %s" % relative)
+        parts.append(part)
+    if not parts:
+        raise ValueError("Refusing path outside project: %s" % relative)
+
+    root_abs = os.path.abspath(root)
+    joined = os.path.abspath(os.path.join(root_abs, *parts))
+    prefix = root_abs if root_abs.endswith(os.sep) else root_abs + os.sep
+    if joined != root_abs and not joined.startswith(prefix):
+        raise ValueError("Refusing path outside project: %s" % relative)
+
+    if os.path.lexists(joined):
+        real_root = os.path.realpath(root_abs)
+        real = os.path.realpath(joined)
+        real_prefix = real_root if real_root.endswith(os.sep) else real_root + os.sep
+        if real != real_root and not real.startswith(real_prefix):
+            raise ValueError("Refusing path outside project: %s" % relative)
+    return joined
+
+
 def main_file(dir):
     """
     Find the main file
@@ -113,14 +150,14 @@ def _get_sty_file(line, d):
         new_file = sty_string[sty_string.find("{") + 1: -1]
         if not new_file[-4:] == ".sty":
             new_file += ".sty"
-        if os.path.isfile(os.path.join(d, new_file)):
+        if os.path.isfile(inside(d, new_file)):
             return new_file
     
     # Not a .sty line or didn't find the file locally:
     return None
 
 
-def needed_files(dir, current_file):
+def needed_files(dir, current_file, _stack=None):
     """
     Get the files used by the current file and append them to the list.
     Searches for the following sorts of lines:
@@ -132,13 +169,19 @@ def needed_files(dir, current_file):
     :param current_file: the file to search through
     """
 
-    lines = read_file(dir + "/" + current_file)
+    if _stack is None:
+        _stack = []
+    current_norm = os.path.normpath(current_file)
+    if current_norm in _stack or len(_stack) > 100:
+        raise RuntimeError("cyclic input while reading %s" % current_norm)
+    _stack.append(current_norm)
+    lines = read_file(inside(dir, current_file))
     file_set = {"figs": [], "bib": [], "sty": []}
     for line in lines:
         # Search for \input calls and descend recursively
         inputted_file = get_input_file(line)
         if inputted_file:
-            child_file_set = needed_files(dir, inputted_file)
+            child_file_set = needed_files(dir, inputted_file, _stack)
             file_set["figs"] += child_file_set["figs"]
             file_set["bib"] += child_file_set["bib"]
         # Search for figures included
@@ -153,11 +196,12 @@ def needed_files(dir, current_file):
         sty_file = _get_sty_file(line, dir)
         if sty_file:
             file_set["sty"].append(sty_file)
-        
+
+    _stack.pop()
     return file_set
 
 
-def insert_inputs(src_dir, current_file):
+def insert_inputs(src_dir, current_file, _stack=None):
     """
     Take a file and recursively paste in all of the content that is \input'ed
 
@@ -165,14 +209,20 @@ def insert_inputs(src_dir, current_file):
     :param dest_dir:
     :return:
     """
-    lines = read_file(src_dir + "/" + current_file)
+    if _stack is None:
+        _stack = []
+    current_norm = os.path.normpath(current_file)
+    if current_norm in _stack or len(_stack) > 100:
+        raise RuntimeError("cyclic input while reading %s" % current_norm)
+    _stack.append(current_norm)
+    lines = read_file(inside(src_dir, current_file))
     i = 0
     while i < len(lines):
         line = lines[i]
         inputted_file = get_input_file(line)  # TODO replace w/ recursive call
         if inputted_file:
             inputted_lines = ["% Inputted from {}\n".format(inputted_file)] + \
-                             read_file(src_dir + "/" + inputted_file) + \
+                             insert_inputs(src_dir, inputted_file, _stack) + \
                              ["\n"]
             # Replace the \input line with the file:
             lines = lines[:i] + inputted_lines + lines[i + 1:]
@@ -180,6 +230,7 @@ def insert_inputs(src_dir, current_file):
             # "\input"s.  So, this will automatically "recurse" because we're
             # inserting them ahead of "i"
         i += 1
+    _stack.pop()
     return lines
 
 
@@ -232,9 +283,11 @@ def epss_to_pdfs(dest_dir, fig_files):
         f0 = fig_files[i]
         print("{} / {}".format(i + 1, len(fig_files)))
         if not f0[-4:] == ".pdf":
-            call(["epstopdf", dest_dir + "/" + f0])
-            os.remove(dest_dir + "/" + f0)
-            fig_files[i] = f0[:-4] + ".pdf"
+            pdf_name = f0[:-4] + ".pdf"
+            if call(["epstopdf", "--outfile=" + pdf_name, f0], cwd=dest_dir) != 0:
+                raise RuntimeError("epstopdf failed on {}".format(f0))
+            os.remove(os.path.join(dest_dir, f0))
+            fig_files[i] = pdf_name
     return fig_files
 
 
