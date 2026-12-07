@@ -44,7 +44,7 @@ origin repo mirror detach --yes
 
 Both exited 1 with: `Your Origin token is not scoped for nebulaaudio/arxiv-converter. This is a limit on the token, not on your account's access to the repository.`
 
-Nothing was synced toward GitHub. The default branch was not moved, and no pull request was opened.
+`git push -u origin rust-port` then succeeded against Origin. Because the mirror was still inbound, that push also became visible on the GitHub fork `loganjamesbailey/arxiv-converter` as branch `rust-port`. A read-only branch list showed that fork's `rust-port` at `a08faaecc71cd8561979c98ba3fc1bf24681e8da` and its `master` still at `b12abf80bda3e0d64e2437e74356fa386c5c5b18`. No pull request was opened, `master` was not updated, and nothing was deleted or force-pushed. This file's follow-up commit only corrects that record.
 
 ## Intentional differences from the original Python tool
 
